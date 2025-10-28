@@ -1,0 +1,10 @@
+{
+  "host": "localhost",
+  "port": 5432,
+  "database": "gaming_platform",
+  "user": "",
+  "password": "",
+  "schema": "public",
+  "migrations": "./migrations",
+  "migrationsTable": "pgmigrations"
+}

@@ -1,0 +1,67 @@
+{
+  "name": "teen-patti-backend",
+  "version": "1.0.0",
+  "description": "High-performance backend for Teen Patti betting game with real-time websockets and queue-based batch processing",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage",
+    "lint": "eslint src/**/*.ts",
+    "format": "prettier --write \"src/**/*.ts\"",
+    "db:migrate": "node-pg-migrate",
+    "db:migrate:up": "node-pg-migrate up",
+    "db:migrate:down": "node-pg-migrate down",
+    "db:migrate:create": "node-pg-migrate create",
+    "clean:logs": "rimraf logs/*.log"
+  },
+  "keywords": [
+    "teen-patti",
+    "poker",
+    "betting",
+    "real-time",
+    "fastify",
+    "websocket"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/rate-limit": "^10.3.0",
+    "@fastify/websocket": "^11.2.0",
+    "@socket.io/redis-adapter": "^8.3.0",
+    "bull": "^4.16.5",
+    "dotenv": "^16.4.5",
+    "fastify": "^5.6.1",
+    "ioredis": "^5.8.2",
+    "pg": "^8.16.3",
+    "pino-pretty": "^12.0.0",
+    "pino-roll": "^2.0.0",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.11.7",
+    "@types/pg": "^8.11.10",
+    "@typescript-eslint/eslint-plugin": "^8.18.2",
+    "@typescript-eslint/parser": "^8.18.2",
+    "eslint": "^9.18.0",
+    "jest": "^29.7.0",
+    "node-pg-migrate": "^6.2.2",
+    "prettier": "^3.5.0",
+    "rimraf": "^6.0.0",
+    "ts-jest": "^29.2.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "overrides": {
+    "glob": "^10.0.0",
+    "inflight": "^2.0.0"
+  }
+}
