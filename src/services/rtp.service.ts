@@ -11,6 +11,7 @@
 import { pool } from '../config/database';
 import { redis } from '../config/redis';
 import { randomUUID } from 'crypto';
+import { logger, LogTag } from '../utils/logger';
 
 interface RTPServiceConfig {
   targetRTP: number;
@@ -183,7 +184,7 @@ export class RTPService {
       
       // If ANY user would exceed RTP, don't allow this seat to win
       if (check.wouldExceed && check.newRTP > 98) {
-        console.log(`⚠️ Blocking ${seat} win: ${bet.uid} would reach ${check.newRTP.toFixed(2)}% RTP`);
+        logger.warn(LogTag.RTP, { seat, uid: bet.uid, rtp: check.newRTP.toFixed(2) }, `Blocking ${seat} win: would reach ${check.newRTP.toFixed(2)}% RTP`);
         return false;
       }
     }
@@ -216,7 +217,7 @@ export class RTPService {
     // Check if already updated (idempotency)
     const exists = await redis.get(idempotencyKey);
     if (exists) {
-      console.log(`Skipping duplicate RTP update for game ${gameId}`);
+      logger.debug(LogTag.RTP, { gameId }, 'Skipping duplicate RTP update');
       return;
     }
     
@@ -278,7 +279,7 @@ export class RTPService {
     
     // Mark as updated (5 min TTL)
     await redis.setex(idempotencyKey, 300, '1');
-    console.log(`✅ RTP batch update complete for game ${gameId}`);
+    logger.info(LogTag.RTP, { gameId }, 'RTP batch update complete');
   }
   
   /**

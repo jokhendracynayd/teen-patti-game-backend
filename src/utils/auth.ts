@@ -7,6 +7,7 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { Socket } from 'socket.io';
 import { authService } from '../services/auth.service';
+import { logger, LogTag } from './logger';
 
 /**
  * Extract session ID from request
@@ -87,7 +88,7 @@ export async function optionalAuthenticate(socket: Socket): Promise<void> {
   if (uidFromQuery) {
     socket.data.uid = uidFromQuery;
     socket.data.authenticated = false; // Not authenticated via session
-    console.log(`👤 Using UID from query: ${uidFromQuery}`);
+    logger.debug(LogTag.AUTH, { uid: uidFromQuery }, 'Using UID from query');
     return;
   }
   

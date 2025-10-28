@@ -15,6 +15,8 @@ import { redis } from '../config/redis';
 import { io } from '../server';
 import type { BetJobData } from '../types/queue';
 import { deadLetterQueue } from './dead-letter.queue';
+import { logger, LogTag, PerfTimer } from '../utils/logger';
+import { betsTotal, betsAmount, betProcessingDuration } from '../utils/metrics';
 
 /**
  * Process bet with comprehensive error handling
@@ -27,35 +29,30 @@ import { deadLetterQueue } from './dead-letter.queue';
  */
 export async function processBet(job: Job<BetJobData>): Promise<void> {
   const { betId, uid, gameId, seat, amount } = job.data;
+  const timer = new PerfTimer('bet_processing');
   
-  job.log(`🔵 Starting bet processing: ${betId} for user ${uid}`);
+  logger.info(LogTag.BET, { betId, uid, gameId, seat, amount }, 'Starting bet processing');
   
   // Step 1: Idempotency check (CRITICAL)
   const alreadyProcessed = await redis.get(`bet:processed:${betId}`);
   if (alreadyProcessed) {
-    job.log(`✅ Bet already processed (idempotent): ${betId}`);
+    logger.info(LogTag.BET, { betId }, 'Bet already processed (idempotent)');
     return; // Skip without error
   }
   
-  job.log(`✅ Idempotency check passed for ${betId}`);
+  logger.debug(LogTag.BET, { betId }, 'Idempotency check passed');
   
-  job.log(`🔵 Getting DB client for bet ${betId}`);
   const client = await pool.connect();
-  job.log(`✅ Got DB client for bet ${betId}`);
   
   try {
     // Step 2: Begin transaction
-    job.log(`🔄 Beginning transaction for bet ${betId}`);
     await client.query('BEGIN');
-    job.log(`✅ Transaction started for bet ${betId}`);
     
     // Step 3: Check game status
-    job.log(`🔵 Checking game status for ${gameId}`);
     const gameCheck = await client.query(
       'SELECT status FROM games WHERE game_id = $1 FOR UPDATE',
       [gameId]
     );
-    job.log(`✅ Game status checked: ${gameCheck.rows[0]?.status}`);
     
     if (gameCheck.rows.length === 0) {
       throw new Error(`Game not found: ${gameId}`);
@@ -72,7 +69,7 @@ export async function processBet(job: Job<BetJobData>): Promise<void> {
     }
     
     // Step 5: Deduct balance (atomic with locks)
-    job.log(`💰 Deducting balance: ${amount} from ${uid}`);
+    logger.info(LogTag.WALLET, { uid, amount, betId }, 'Deducting balance');
     const success = await walletService.deductBalance({
       uid,
       amount,
@@ -138,18 +135,32 @@ export async function processBet(job: Job<BetJobData>): Promise<void> {
         betId,
         amount: amount
       });
-      job.log(`💰 Balance update emitted: ${balanceResult.balance}`);
+      logger.debug(LogTag.SOCKET, { uid, balance: balanceResult.balance }, 'Balance update emitted');
     } catch (error) {
-      job.log(`⚠️ Failed to emit balance update: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      logger.warn(LogTag.ERROR, { uid, error: error instanceof Error ? error.message : 'Unknown error' }, 'Failed to emit balance update');
     }
     
-    job.log(`✅ Bet processed successfully: ${betId}`);
+    // Metrics & Logging
+    const duration = timer.end();
+    betProcessingDuration.observe({ status: 'success' }, duration);
+    betsTotal.inc({ seat, status: 'pending' });
+    betsAmount.inc({ seat }, amount);
+    
+    logger.info(LogTag.BET, {
+      betId, uid, gameId, seat, amount, duration
+    }, 'Bet processed successfully');
     
   } catch (error: any) {
     // Rollback transaction
     await client.query('ROLLBACK');
     
-    job.log(`❌ Bet processing failed: ${error.message}`);
+    // Metrics & Logging
+    const duration = timer.end();
+    betProcessingDuration.observe({ status: 'failed' }, duration);
+    
+    logger.error(LogTag.ERROR, {
+      betId, uid, error: error.message, duration
+    }, 'Bet processing failed');
     
     // Check if this is the last attempt
     if (job.attemptsMade >= job.opts.attempts!) {
@@ -167,7 +178,7 @@ export async function processBet(job: Job<BetJobData>): Promise<void> {
         { priority: 0 }
       );
       
-      job.log(`💀 Moved to dead letter queue`);
+      logger.error(LogTag.ERROR, { betId, attempts: job.attemptsMade }, 'Moved to dead letter queue');
     }
     
     throw error; // Re-throw for Bull retry logic

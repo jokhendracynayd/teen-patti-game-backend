@@ -32,6 +32,10 @@ import { optionalAuthenticate } from './utils/auth';
 import { gameLoop } from './services/game-loop.service';
 import { recoveryService } from './services/recovery.service';
 
+// Logging & Monitoring
+import { logger } from './utils/logger';
+import { register as metricsRegister } from './utils/metrics';
+
 // Types
 import type { Server as HTTPServer } from 'http';
 
@@ -41,40 +45,25 @@ import 'dotenv/config';
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 
-/**
- * Configure logger based on environment
- * - Development: Pretty console output
- * - Production: File logging
- */
-const isDevelopment = process.env.NODE_ENV === 'development';
-const enableFileLogging = process.env.ENABLE_FILE_LOGGING === 'true';
-
-// Use file logging only if explicitly enabled (for production)
-const loggerConfig = enableFileLogging && !isDevelopment
-  ? {
-      targets: [
-        {
-          target: 'pino/file',
-          options: {
-            destination: 'logs/app.log',
-            mkdir: true,
-          },
-        },
-      ],
-    }
-  : isDevelopment
+// Determine logger config based on environment
+const isDev = process.env.NODE_ENV === 'development';
+const loggerConfig = isDev
   ? {
       transport: {
         target: 'pino-pretty',
         options: {
-          translateTime: 'HH:MM:ss Z',
+          translateTime: 'HH:MM:ss',
           ignore: 'pid,hostname',
         },
       },
+      level: process.env.LOG_LEVEL || 'debug'
     }
-  : true; // Default: structured JSON to console
+  : {
+      level: process.env.LOG_LEVEL || 'info',
+      timestamp: true
+    };
 
-// Create Fastify instance
+// Create Fastify instance with centralized logger
 const app: FastifyInstance = Fastify({
   logger: loggerConfig as any,
   trustProxy: true,
@@ -249,6 +238,19 @@ app.get('/api/v1/status', async (request, reply) => {
   };
 
   return successResponse(reply, status, 'Service is operational');
+});
+
+/**
+ * Prometheus metrics endpoint
+ * GET /metrics
+ */
+app.get('/metrics', async (request, reply) => {
+  try {
+    const metrics = await metricsRegister.metrics();
+    reply.type(metricsRegister.contentType).send(metrics);
+  } catch (error) {
+    reply.code(500).send({ error: 'Failed to collect metrics' });
+  }
 });
 
 /**

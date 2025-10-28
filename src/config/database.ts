@@ -7,6 +7,7 @@
 
 import { Pool, PoolConfig } from 'pg';
 import 'dotenv/config';
+import { logger, LogTag } from '../utils/logger';
 
 /**
  * PostgreSQL connection pool configuration
@@ -41,10 +42,10 @@ export const pool = new Pool(dbConfig);
 export async function testConnection(): Promise<void> {
   try {
     const result = await pool.query('SELECT NOW()');
-    console.log('✅ Database connection successful');
+    logger.info(LogTag.DB, {}, 'Database connection successful');
     return Promise.resolve();
   } catch (error) {
-    console.error('❌ Database connection failed:', error);
+    logger.error(LogTag.ERROR, { error: error instanceof Error ? error.message : 'Unknown' }, 'Database connection failed');
     throw error;
   }
 }
@@ -68,16 +69,16 @@ export function getConnectionInfo() {
 export async function closePool(): Promise<void> {
   try {
     await pool.end();
-    console.log('✅ Database pool closed');
+    logger.info(LogTag.DB, {}, 'Database pool closed');
   } catch (error) {
-    console.error('❌ Error closing database pool:', error);
+    logger.error(LogTag.ERROR, { error: error instanceof Error ? error.message : 'Unknown' }, 'Error closing database pool');
     throw error;
   }
 }
 
 // Handle pool errors
 pool.on('error', (err) => {
-  console.error('Unexpected error on idle client', err);
+  logger.error(LogTag.ERROR, { error: err.message || 'Unknown' }, 'Unexpected error on idle client');
 });
 
 // Export pool for direct access if needed

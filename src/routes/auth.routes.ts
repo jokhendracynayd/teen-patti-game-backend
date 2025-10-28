@@ -8,6 +8,7 @@ import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { authService } from '../services/auth.service';
 import { successResponse, errorResponse } from '../utils/response';
 import { authenticateRequest } from '../utils/auth';
+import { logger, LogTag } from '../utils/logger';
 
 interface RegisterRequest {
   name: string;
@@ -52,7 +53,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       }, 'User registered successfully');
       
     } catch (error) {
-      console.error('Registration error:', error);
+      logger.error(LogTag.ERROR, { error: error instanceof Error ? error.message : 'Unknown' }, 'Registration error');
       return errorResponse(
         reply,
         error instanceof Error ? error.message : 'Failed to register user',
@@ -100,7 +101,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       }, 'Login successful');
       
     } catch (error) {
-      console.error('Login error:', error);
+      logger.error(LogTag.ERROR, { error: error instanceof Error ? error.message : 'Unknown' }, 'Login error');
       return errorResponse(
         reply,
         error instanceof Error ? error.message : 'Failed to login',
@@ -138,7 +139,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       }, 'User info retrieved');
       
     } catch (error) {
-      console.error('Get user info error:', error);
+      logger.error(LogTag.ERROR, { error: error instanceof Error ? error.message : 'Unknown' }, 'Get user info error');
       return errorResponse(
         reply,
         error instanceof Error ? error.message : 'Failed to get user info',

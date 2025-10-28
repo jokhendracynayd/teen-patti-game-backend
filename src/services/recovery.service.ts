@@ -6,6 +6,7 @@
 
 import { pool } from '../config/database';
 import { gameLoop } from './game-loop.service';
+import { logger, LogTag } from '../utils/logger';
 
 export class RecoveryService {
   
@@ -20,7 +21,7 @@ export class RecoveryService {
     );
     
     if (gameResult.rows.length === 0) {
-      console.error(`Game ${gameId} not found`);
+      logger.error(LogTag.ERROR, { gameId }, 'Game not found');
       return 0;
     }
     
@@ -55,7 +56,7 @@ export class RecoveryService {
             [winAmount, bet.bet_id]
           );
           
-          console.log(`✅ Paid ${winAmount} to winner ${bet.uid}`);
+          logger.info(LogTag.WALLET, { uid: bet.uid, amount: winAmount }, 'Paid winner');
         } else {
           // LOSER: Mark as lost (no refund)
           await pool.query(
@@ -63,12 +64,12 @@ export class RecoveryService {
             [bet.bet_id]
           );
           
-          console.log(`❌ Marked bet ${bet.bet_id} as lost`);
+          logger.debug(LogTag.BET, { betId: bet.bet_id }, 'Marked as lost');
         }
         
         processedCount++;
       } catch (error) {
-        console.error(`Failed to process bet ${bet.bet_id}:`, error);
+        logger.error(LogTag.ERROR, { betId: bet.bet_id, error: error instanceof Error ? error.message : 'Unknown' }, 'Failed to process bet');
       }
     }
     
@@ -81,7 +82,7 @@ export class RecoveryService {
    * Finds games stuck in 'betting' or 'result' status and recovers them
    */
   async recoverGameState(): Promise<void> {
-    console.log('🔄 Checking for stuck games...');
+    logger.info(LogTag.RECOVERY, {}, 'Checking for stuck games');
     
     try {
       // Count all stuck games
@@ -91,7 +92,7 @@ export class RecoveryService {
       const stuckCount = parseInt(stuckGamesResult.rows[0].count);
       
       if (stuckCount > 0) {
-        console.log(`⚠️ Found ${stuckCount} stuck games, processing refunds and payouts...`);
+        logger.warn(LogTag.RECOVERY, { count: stuckCount }, 'Found stuck games, processing refunds and payouts');
         
         // Get all stuck games with their status
         const stuckGames = await pool.query(
@@ -111,12 +112,12 @@ export class RecoveryService {
           try {
             if (game.status === 'result') {
               // Result status: Winner declared, pay winners
-              console.log(`🏆 Processing result game ${game.game_id}`);
+              logger.info(LogTag.RECOVERY, { gameId: game.game_id }, 'Processing result game');
               const processed = await this.processResultGame(game.game_id);
               totalPaidWinners += processed;
             } else {
               // Betting/Dealing status: No winner, accumulate refunds
-              console.log(`💰 Collecting refunds for ${game.status} game ${game.game_id}`);
+              logger.debug(LogTag.RECOVERY, { gameId: game.game_id, status: game.status }, 'Collecting refunds');
               
               const pendingBets = await pool.query(
                 `SELECT bet_id, uid, amount FROM bets 
@@ -137,17 +138,17 @@ export class RecoveryService {
               }
             }
           } catch (error) {
-            console.error(`Error processing game ${game.game_id}:`, error);
+            logger.error(LogTag.ERROR, { gameId: game.game_id, error: error instanceof Error ? error.message : 'Unknown' }, 'Error processing game');
           }
         }
         
         // Batch process refunds by user
-        console.log(`💰 Processing batched refunds for ${Object.keys(userRefunds).length} users...`);
+        logger.info(LogTag.RECOVERY, { users: Object.keys(userRefunds).length }, 'Processing batched refunds');
         
         for (const [uid, operations] of Object.entries(userRefunds)) {
           try {
             const totalAmount = operations.reduce((sum, op) => sum + op.amount, 0);
-            console.log(`💰 Refunding ${operations.length} bets totaling ${totalAmount} to ${uid}`);
+            logger.info(LogTag.WALLET, { uid, bets: operations.length, totalAmount }, 'Refunding bets');
             
             await walletService.batchAddBalance({
               uid,
@@ -163,13 +164,13 @@ export class RecoveryService {
             }
             
             totalRefunded += operations.length;
-            console.log(`✅ Batched ${operations.length} refunds for ${uid}`);
+            logger.info(LogTag.WALLET, { uid, count: operations.length }, 'Batched refunds');
           } catch (error) {
-            console.error(`❌ Failed to batch refund for user ${uid}:`, error);
+            logger.error(LogTag.ERROR, { uid, error: error instanceof Error ? error.message : 'Unknown' }, 'Failed to batch refund');
           }
         }
         
-        console.log(`✅ Processed ${totalRefunded} refunds and ${totalPaidWinners} winner payouts`);
+        logger.info(LogTag.RECOVERY, { refunds: totalRefunded, winners: totalPaidWinners }, 'Processed refunds and payouts');
         
         // NOW mark all games as completed
         const completeResult = await pool.query(
@@ -177,9 +178,9 @@ export class RecoveryService {
            WHERE status IN ('betting', 'result', 'dealing')`
         );
         
-        console.log(`✅ Marked ${completeResult.rowCount} stuck games as completed`);
+        logger.info(LogTag.RECOVERY, { count: completeResult.rowCount }, 'Marked stuck games as completed');
       } else {
-        console.log('✅ No stuck games found');
+        logger.info(LogTag.RECOVERY, {}, 'No stuck games found');
       }
       
       // Now find and recover only the most recent game if exists (within last minute)
@@ -193,21 +194,21 @@ export class RecoveryService {
       );
       
       if (recentGame.rows.length === 0) {
-        console.log('✅ No recent game to recover');
+        logger.info(LogTag.RECOVERY, {}, 'No recent game to recover');
         return;
       }
       
       const game = recentGame.rows[0];
-      console.log(`⚠️ Found recent game to recover: ${game.game_id} (status: ${game.status})`);
+      logger.warn(LogTag.RECOVERY, { gameId: game.game_id, status: game.status }, 'Found recent game to recover');
       
       try {
         await this.recoverGame(game);
-        console.log('✅ Game recovery complete');
+        logger.info(LogTag.RECOVERY, {}, 'Game recovery complete');
       } catch (error) {
-        console.error(`❌ Failed to recover game ${game.game_id}:`, error);
+        logger.error(LogTag.ERROR, { gameId: game.game_id, error: error instanceof Error ? error.message : 'Unknown' }, 'Failed to recover game');
       }
     } catch (error) {
-      console.error('❌ Error during game recovery:', error);
+      logger.error(LogTag.ERROR, { error: error instanceof Error ? error.message : 'Unknown' }, 'Error during game recovery');
     }
   }
   
@@ -224,24 +225,24 @@ export class RecoveryService {
       
       if (now > bettingEndsAt) {
         // Timer expired, close betting
-        console.log(`⏰ Closing expired game: ${game_id}`);
+        logger.info(LogTag.RECOVERY, { gameId: game_id }, 'Closing expired game');
         await gameLoop.closeBetting(game_id);
       } else {
         // Resume timer
-        console.log(`▶️ Resuming game: ${game_id}`);
+        logger.info(LogTag.RECOVERY, { gameId: game_id }, 'Resuming game');
         await gameLoop.resumeBettingTimer(game_id);
       }
     }
     
     if (status === 'result') {
       // Complete the result phase and start next game
-      console.log(`✅ Completing game: ${game_id}`);
+      logger.info(LogTag.RECOVERY, { gameId: game_id }, 'Completing game');
       await gameLoop.completeGame(game_id);
     }
     
     if (status === 'dealing') {
       // Game was dealing cards, force completion
-      console.log(`🔄 Force completing dealing game: ${game_id}`);
+      logger.info(LogTag.RECOVERY, { gameId: game_id }, 'Force completing dealing game');
       
       // Try to complete it
       try {

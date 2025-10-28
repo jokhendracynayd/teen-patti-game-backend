@@ -10,6 +10,7 @@
 
 import Redis from 'ioredis';
 import 'dotenv/config';
+import { logger, LogTag } from '../utils/logger';
 
 const redisConfig = {
   host: process.env.REDIS_HOST || 'localhost',
@@ -38,23 +39,23 @@ export const subClient = new Redis(redisConfig);
 
 // Handle connection events
 redis.on('connect', () => {
-  console.log('🔄 Redis client connecting...');
+  logger.info(LogTag.REDIS, {}, 'Redis client connecting...');
 });
 
 redis.on('ready', () => {
-  console.log('✅ Redis client ready');
+  logger.info(LogTag.REDIS, {}, 'Redis client ready');
 });
 
 redis.on('error', (err) => {
-  console.error('❌ Redis client error:', err);
+  logger.error(LogTag.ERROR, { error: err.message || 'Unknown' }, 'Redis client error');
 });
 
 redis.on('close', () => {
-  console.log('🔴 Redis connection closed');
+  logger.warn(LogTag.REDIS, {}, 'Redis connection closed');
 });
 
 redis.on('reconnecting', () => {
-  console.log('🔄 Redis reconnecting...');
+  logger.info(LogTag.REDIS, {}, 'Redis reconnecting...');
 });
 
 /**
@@ -64,10 +65,10 @@ export async function testRedisConnection(): Promise<void> {
   try {
     const result = await redis.ping();
     if (result === 'PONG') {
-      console.log('✅ Redis connection successful');
+      logger.info(LogTag.REDIS, {}, 'Redis connection successful');
     }
   } catch (error) {
-    console.error('❌ Redis connection failed:', error);
+    logger.error(LogTag.ERROR, { error: error instanceof Error ? error.message : 'Unknown' }, 'Redis connection failed');
     throw error;
   }
 }
@@ -80,9 +81,9 @@ export async function closeRedis(): Promise<void> {
     await redis.quit();
     await pubClient.quit();
     await subClient.quit();
-    console.log('✅ Redis connections closed');
+    logger.info(LogTag.REDIS, {}, 'Redis connections closed');
   } catch (error) {
-    console.error('❌ Error closing Redis connections:', error);
+    logger.error(LogTag.ERROR, { error: error instanceof Error ? error.message : 'Unknown' }, 'Error closing Redis connections');
     throw error;
   }
 }

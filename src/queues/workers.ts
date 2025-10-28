@@ -13,6 +13,7 @@ import { payoutQueue } from './payout.queue';
 import { deadLetterQueue } from './dead-letter.queue';
 import { processBet } from './bet.processor';
 import { processPayout } from './payout.processor';
+import { logger, LogTag } from '../utils/logger';
 
 /**
  * Start all queue workers
@@ -28,58 +29,56 @@ export function startWorkers(): void {
   // Dead letter queue (manual processing)
   deadLetterQueue.process('manual_review', 1, async (job) => {
     // Admin manually triggers reprocessing
-    console.log('Manual review required:', job.data);
+    logger.warn(LogTag.QUEUE, { queue: 'dead_letter', jobId: job.id }, 'Manual review required');
   });
   
   // Event listeners - Bet Queue
   betQueue.on('completed', (job) => {
-    console.log(`✅ Bet job completed: ${job.id}`);
+    logger.info(LogTag.QUEUE, { queue: 'bets', jobId: job.id }, 'Bet job completed');
   });
   
   betQueue.on('failed', (job, err) => {
-    console.error(`❌ Bet job failed: ${job.id}`, err.message);
+    logger.error(LogTag.ERROR, { queue: 'bets', jobId: job.id, error: err.message }, 'Bet job failed');
   });
   
   betQueue.on('stalled', (job) => {
-    console.warn(`⚠️ Bet job stalled: ${job.id}`);
+    logger.warn(LogTag.QUEUE, { queue: 'bets', jobId: job.id }, 'Bet job stalled');
   });
   
   // Event listeners - Payout Queue
   payoutQueue.on('completed', (job) => {
-    console.log(`✅ Payout job completed: ${job.id}`);
+    logger.info(LogTag.QUEUE, { queue: 'payouts', jobId: job.id }, 'Payout job completed');
   });
   
   payoutQueue.on('failed', (job, err) => {
-    console.error(`🚨 CRITICAL: Payout job failed: ${job.id}`, err.message);
+    logger.error(LogTag.ERROR, { queue: 'payouts', jobId: job.id, error: err.message }, 'CRITICAL: Payout job failed');
     // TODO: Send alert to admin
   });
   
   // Error handlers
   betQueue.on('error', (error) => {
-    console.error('Bet queue error:', error);
+    logger.error(LogTag.ERROR, { queue: 'bets', error: error instanceof Error ? error.message : 'Unknown' }, 'Bet queue error');
   });
   
   payoutQueue.on('error', (error) => {
-    console.error('Payout queue error:', error);
+    logger.error(LogTag.ERROR, { queue: 'payouts', error: error instanceof Error ? error.message : 'Unknown' }, 'Payout queue error');
   });
   
-  console.log('🚀 Workers started successfully');
-  console.log('  - Bet workers: 50 concurrent');
-  console.log('  - Payout workers: 10 concurrent');
+  logger.info(LogTag.QUEUE, { betWorkers: 50, payoutWorkers: 10 }, 'Workers started successfully');
 }
 
 /**
  * Graceful shutdown
  */
 export async function stopWorkers(): Promise<void> {
-  console.log('🛑 Stopping workers...');
+  logger.info(LogTag.QUEUE, {}, 'Stopping workers...');
   
   // Wait for active jobs to complete
   await betQueue.close();
   await payoutQueue.close();
   await deadLetterQueue.close();
   
-  console.log('✅ Workers stopped gracefully');
+  logger.info(LogTag.QUEUE, {}, 'Workers stopped gracefully');
 }
 
 // Handle process termination

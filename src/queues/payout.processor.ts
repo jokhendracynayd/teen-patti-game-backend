@@ -14,6 +14,8 @@ import { redis } from '../config/redis';
 import { io } from '../server';
 import type { PayoutJobData } from '../types/queue';
 import { deadLetterQueue } from './dead-letter.queue';
+import { logger, LogTag, PerfTimer } from '../utils/logger';
+import { payoutsTotal, payoutsAmount, payoutDuration } from '../utils/metrics';
 
 /**
  * Process payout with maximum safety
@@ -23,20 +25,21 @@ import { deadLetterQueue } from './dead-letter.queue';
  */
 export async function processPayout(job: Job<PayoutJobData>): Promise<void> {
   const { gameId, payouts, totalPayout } = job.data;
+  const timer = new PerfTimer('payout_processing');
   
   // Step 1: Idempotency check
   const alreadyProcessed = await redis.get(`payout:processed:${gameId}`);
   if (alreadyProcessed) {
-    job.log(`✅ Payout already processed (idempotent): ${gameId}`);
+    logger.info(LogTag.PAYOUT, { gameId }, 'Payout already processed (idempotent)');
     return;
   }
+  
+  logger.info(LogTag.PAYOUT, { gameId, payoutCount: payouts.length, totalAmount: totalPayout }, 'Starting payout processing');
   
   const client = await pool.connect();
   
   try {
     await client.query('BEGIN');
-    
-    job.log(`💰 Processing payout: ${payouts.length} winners`);
     
     // Step 2: Validate total payout matches sum
     const calculatedTotal = payouts.reduce((sum, p) => sum + p.amount, 0);
@@ -60,7 +63,8 @@ export async function processPayout(job: Job<PayoutJobData>): Promise<void> {
     // Batch process each user
     for (const [uid, userPays] of Object.entries(userPayouts)) {
       try {
-        job.log(`💸 Processing ${userPays.length} payouts for ${uid} totaling ${userPays.reduce((s, p) => s + p.amount, 0)}`);
+        const userTotal = userPays.reduce((s, p) => s + p.amount, 0);
+        logger.info(LogTag.PAYOUT, { uid, payouts: userPays.length, totalAmount: userTotal }, `Processing ${userPays.length} payouts for ${uid}`);
         
         // Use batch balance for multiple wins by same user
         if (userPays.length > 1) {
@@ -84,7 +88,7 @@ export async function processPayout(job: Job<PayoutJobData>): Promise<void> {
             );
           }
           
-          job.log(`✅ Batched ${userPays.length} payouts for ${uid}`);
+          logger.info(LogTag.PAYOUT, { uid, payouts: userPays.length }, `Batched ${userPays.length} payouts`);
         } else {
           // Single payout - use individual method
           const payout = userPays[0];
@@ -102,10 +106,10 @@ export async function processPayout(job: Job<PayoutJobData>): Promise<void> {
             [payout.amount, payout.betId]
           );
           
-          job.log(`✅ Paid ${payout.amount} to ${uid}`);
+          logger.info(LogTag.PAYOUT, { uid, amount: payout.amount }, `Paid ${payout.amount}`);
         }
       } catch (error) {
-        job.log(`❌ Failed to process payouts for ${uid}: ${error instanceof Error ? error.message : 'Unknown error'}`);
+        logger.error(LogTag.ERROR, { uid, error: error instanceof Error ? error.message : 'Unknown error' }, 'Failed to process payouts');
         throw error;
       }
     }
@@ -160,18 +164,29 @@ export async function processPayout(job: Job<PayoutJobData>): Promise<void> {
           betCount: userPays.length
         });
         
-        job.log(`📢 Balance update emitted for ${uid}: ${oldBalance} → ${newBalance} (${userPays.length} bets)`);
+        logger.debug(LogTag.SOCKET, { uid, oldBalance, newBalance, bets: userPays.length }, `Balance update emitted`);
       } catch (error) {
-        job.log(`⚠️ Failed to emit balance update for ${uid}: ${error instanceof Error ? error.message : 'Unknown error'}`);
+        logger.warn(LogTag.ERROR, { uid, error: error instanceof Error ? error.message : 'Unknown error' }, `Failed to emit balance update`);
       }
     }
     
-    job.log(`✅ Payout completed: ${totalPayout} distributed`);
+    // Metrics & Logging
+    const duration = timer.end();
+    payoutDuration.observe({ status: 'success' }, duration);
+    payoutsTotal.inc({ status: 'success' });
+    payoutsAmount.inc(totalPayout);
+    
+    logger.info(LogTag.PAYOUT, { gameId, payoutCount: payouts.length, totalAmount: totalPayout, duration }, `Payout completed successfully`);
     
   } catch (error: any) {
     await client.query('ROLLBACK');
     
-    job.log(`❌ Payout failed: ${error.message}`);
+    // Metrics & Logging
+    const duration = timer.end();
+    payoutDuration.observe({ status: 'failed' }, duration);
+    payoutsTotal.inc({ status: 'failed' });
+    
+    logger.error(LogTag.ERROR, { gameId, error: error.message, duration }, 'Payout processing failed');
     
     // CRITICAL: Payout failures go to dead letter immediately
     if (job.attemptsMade >= job.opts.attempts!) {
@@ -189,7 +204,7 @@ export async function processPayout(job: Job<PayoutJobData>): Promise<void> {
       );
       
       // Alert admin (payout failure is critical)
-      job.log(`🚨 CRITICAL: Payout failed after all retries`);
+      logger.error(LogTag.ERROR, { gameId, attempts: job.attemptsMade }, 'CRITICAL: Payout failed after all retries');
     }
     
     throw error;

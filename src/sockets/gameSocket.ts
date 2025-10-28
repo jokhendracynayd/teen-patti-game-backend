@@ -25,6 +25,8 @@ import { gameLoop } from '../services/game-loop.service';
 import { queueService } from '../services/queue.service';
 import { randomUUID } from 'crypto';
 import { JobPriority } from '../types/queue';
+import { logger, LogTag } from '../utils/logger';
+import { socketConnections, socketEvents } from '../utils/metrics';
 
 // ============================================================================
 // Connection Handlers
@@ -34,13 +36,14 @@ import { JobPriority } from '../types/queue';
  * Handle client connection
  */
 export async function handleConnection(socket: Socket): Promise<void> {
-  console.log(`👤 User connected: ${socket.id}`);
+  socketConnections.inc();
+  logger.info(LogTag.SOCKET, { socketId: socket.id, uid: socket.data.uid }, 'User connected');
 
   // Set default UID to test-user-001 if not authenticated
   if (!socket.data.uid) {
     socket.data.uid = 'test-user-001';
     socket.data.authenticated = false;
-    console.log(`Using test-user-001 for socket ${socket.id}`);
+    logger.debug(LogTag.SOCKET, { socketId: socket.id }, 'Using test-user-001');
   }
 
   // Get user balance
@@ -49,9 +52,9 @@ export async function handleConnection(socket: Socket): Promise<void> {
   try {
     const balanceResult = await walletService.getBalance(socket.data.uid);
     userBalance = balanceResult.balance;
-    console.log(`💰 User ${socket.data.uid} balance: ${userBalance}`);
+    logger.info(LogTag.WALLET, { uid: socket.data.uid, balance: userBalance }, 'User balance fetched');
   } catch (error) {
-    console.error(`Error getting balance for ${socket.data.uid}:`, error);
+    logger.error(LogTag.ERROR, { uid: socket.data.uid, error: error instanceof Error ? error.message : 'Unknown' }, 'Error getting balance');
   }
 
   // Initialize RTP tracking for user (if not exists)
@@ -182,7 +185,7 @@ export async function handlePlaceBet(socket: Socket, data: PlaceBetRequest, call
       // Note: This uses cached balance (may be up to 60s old)
       // Final authoritative check happens in deductBalance with DB lock
       if (balanceResult.balance < amount) {
-        console.log(`❌ Insufficient balance (cached): ${balanceResult.balance} < ${amount}`);
+        logger.info(LogTag.WALLET, { uid, balance: balanceResult.balance, required: amount }, 'Insufficient balance');
         callback({
           success: false,
           event: 'bet_failed',
@@ -199,10 +202,10 @@ export async function handlePlaceBet(socket: Socket, data: PlaceBetRequest, call
         return;
       }
       
-      console.log(`✅ Balance check passed: ${balanceResult.balance} >= ${amount}`);
+      logger.debug(LogTag.WALLET, { uid, balance: balanceResult.balance, amount }, 'Balance check passed');
       
     } catch (error) {
-      console.error(`Error checking balance:`, error);
+      logger.error(LogTag.ERROR, { uid, error: error instanceof Error ? error.message : 'Unknown' }, 'Error checking balance');
       callback(socketError(socket, SocketErrorCode.SERVER_ERROR, 'SERVER_ERROR', 'Failed to verify balance'));
       return;
     }
@@ -223,7 +226,8 @@ export async function handlePlaceBet(socket: Socket, data: PlaceBetRequest, call
     // Balance will be updated after bet is actually processed via balance_update event
     
     // Send success response (without balance)
-    console.log(`✅ Bet queued successfully: ${betId}`);
+    socketEvents.inc({ event: 'place_bet' });
+    logger.info(LogTag.BET, { betId, uid, amount, seat }, 'Bet queued successfully');
     callback({
       success: true,
       event: 'bet_queued',

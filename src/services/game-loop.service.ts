@@ -8,6 +8,8 @@ import { queueService } from './queue.service';
 import { rtpService } from './rtp.service';
 import { GamePhase, GameState } from '../types/game';
 import { Seat } from '../types/database';
+import { logger, LogTag } from '../utils/logger';
+import { gamesTotal, gamesActive, gameDuration } from '../utils/metrics';
 
 export class GameLoopService {
   
@@ -89,7 +91,7 @@ export class GameLoopService {
   async createGame(): Promise<GameState> {
     // CRITICAL: Complete any existing active game first
     if (this.currentGameId) {
-      console.log(`🔄 Completing previous game ${this.currentGameId} before starting new one`);
+      logger.info(LogTag.GAME, { gameId: this.currentGameId }, 'Completing previous game before starting new one');
       try {
         // Mark current game as completed
         await pool.query(
@@ -169,7 +171,8 @@ export class GameLoopService {
         bettingEndsAt
       });
       
-      console.log(`🎮 New game started: ${gameId}`);
+      gamesActive.inc();
+      logger.info(LogTag.GAME, { gameId }, 'New game started');
       
       return {
         gameId,
@@ -195,7 +198,7 @@ export class GameLoopService {
   private startBettingTimer(gameId: string, seconds: number): void {
     // Check if timer already exists for this game
     if (this.activeTimers.has(gameId)) {
-      console.log(`⚠️ Timer already running for game ${gameId}, skipping`);
+      logger.warn(LogTag.TIMER, { gameId }, 'Timer already running, skipping');
       return;
     }
     
@@ -231,7 +234,7 @@ export class GameLoopService {
           const lockAcquired = await redis.set(lockKey, '1', 'EX', 30, 'NX');
           
           if (!lockAcquired) {
-            console.log(`🔒 Skipping close betting for ${gameId} (already processing)`);
+            logger.debug(LogTag.TIMER, { gameId }, 'Skipping close betting (already processing)');
             return;
           }
           
@@ -270,12 +273,12 @@ export class GameLoopService {
    * Close betting and determine winner
    */
   async closeBetting(gameId: string): Promise<void> {
-    console.log(`⏰ Betting closed for game: ${gameId}`);
+    logger.info(LogTag.TIMER, { gameId }, 'Betting closed');
     
     // Idempotency check: Has this game already been closed?
     const alreadyClosed = await redis.get(`game:${gameId}:closed`);
     if (alreadyClosed) {
-      console.log(`⚠️ Game ${gameId} already closed, skipping`);
+      logger.warn(LogTag.TIMER, { gameId }, 'Game already closed, skipping');
       return;
     }
     
@@ -295,7 +298,7 @@ export class GameLoopService {
       // If no rows updated, game was already in different state
       if (updateResult.rows.length === 0) {
         await client.query('ROLLBACK');
-        console.log(`⚠️ Game ${gameId} not in betting state, skipping close`);
+        logger.warn(LogTag.TIMER, { gameId }, 'Game not in betting state, skipping close');
         return;
       }
       
@@ -333,7 +336,7 @@ export class GameLoopService {
       const shouldAllowCurrentWinner = await rtpService.shouldAllowWinner(winner, gameId);
       
       if (!shouldAllowCurrentWinner) {
-        console.log(`⚠️ RTP Control: Blocking winner ${winner} to prevent cascading RTP violation`);
+        logger.info(LogTag.RTP, { gameId, blockedWinner: winner }, 'RTP Control: Blocking winner to prevent cascading violation');
         
         // Find alternative winner (prefer lowest RTP users)
         const candidates: Seat[] = [];
@@ -344,7 +347,7 @@ export class GameLoopService {
         for (const seat of candidates) {
           const allowed = await rtpService.shouldAllowWinner(seat, gameId);
           if (allowed) {
-            console.log(`✅ RTP Control: Changed winner from ${winner} to ${seat}`);
+            logger.info(LogTag.RTP, { gameId, from: winner, to: seat }, 'RTP Control: Changed winner');
             winner = seat;
             break;
           }
@@ -389,7 +392,7 @@ export class GameLoopService {
       
       await client.query('COMMIT');
       
-      console.log(`🏆 Winner determined: Seat ${winner}`);
+      logger.info(LogTag.GAME, { gameId, winner }, 'Winner determined');
       
       // RTP CONTROL: Batch update RTP for all users in this game
       // This is the scalable approach (1 query updates ALL users)
@@ -476,7 +479,7 @@ export class GameLoopService {
           }
           
           // Wait 5 seconds to let users see the result
-          console.log(`⏳ Waiting 5 seconds to show result before starting next game`);
+          logger.debug(LogTag.GAME, { gameId }, 'Waiting 5 seconds to show result');
           setTimeout(async () => {
             await this.completeGame(gameId);
           }, 5000); // 5 second delay
@@ -494,7 +497,9 @@ export class GameLoopService {
    * Complete game and check if should start next
    */
   async completeGame(gameId: string): Promise<void> {
-    console.log(`✅ Game completed: ${gameId}`);
+    gamesActive.dec();
+    gamesTotal.inc({ winning_seat: 'unknown', status: 'completed' });
+    logger.info(LogTag.GAME, { gameId }, 'Game completed');
     
     // CRITICAL: Check game status and handle pending bets
     try {
@@ -517,7 +522,7 @@ export class GameLoopService {
       );
       
       if (pendingBets.rows.length > 0) {
-        console.log(`💰 Processing ${pendingBets.rows.length} pending bets for game ${gameId}`);
+        logger.info(LogTag.WALLET, { gameId, pendingBets: pendingBets.rows.length }, 'Processing pending bets');
         
         const { walletService } = await import('./wallet.service');
         
@@ -570,7 +575,7 @@ export class GameLoopService {
                   [win.amount, win.betId]
                 );
               }
-              console.log(`✅ Batched ${ops.wins.length} wins for ${uid}`);
+              logger.info(LogTag.WALLET, { uid, wins: ops.wins.length }, `Batched ${ops.wins.length} wins`);
             }
             
             // Process refunds (batch)
@@ -582,7 +587,7 @@ export class GameLoopService {
                   [refund.betId]
                 );
               }
-              console.log(`✅ Batched ${ops.refunds.length} refunds for ${uid}`);
+              logger.info(LogTag.WALLET, { uid, refunds: ops.refunds.length }, `Batched ${ops.refunds.length} refunds`);
             }
             
             // Process losses
@@ -622,11 +627,11 @@ export class GameLoopService {
     
     if (userCount > 0) {
       // Auto-start next game
-      console.log(`👥 ${userCount} users connected, starting next game...`);
+      logger.info(LogTag.GAME, { userCount }, `Starting next game for ${userCount} users`);
       await this.createGame();
     } else {
       // No users, go idle
-      console.log(`💤 No users connected, entering idle state`);
+      logger.info(LogTag.GAME, {}, 'No users connected, entering idle state');
       this.currentGameId = null;
       io.to('main').emit('game_waiting', { message: 'Waiting for players' });
     }
@@ -644,7 +649,7 @@ export class GameLoopService {
    * Resume betting timer for recovered game
    */
   async resumeBettingTimer(gameId: string): Promise<void> {
-    console.log(`▶️ Resuming betting timer for game: ${gameId}`);
+    logger.info(LogTag.TIMER, { gameId }, 'Resuming betting timer');
     
     try {
       // Calculate remaining time from database
@@ -662,7 +667,7 @@ export class GameLoopService {
       
       // If not in betting phase, skip
       if (status !== 'betting') {
-        console.log(`⚠️ Game ${gameId} not in betting phase (${status}), skipping timer`);
+        logger.warn(LogTag.TIMER, { gameId, status }, 'Game not in betting phase, skipping timer');
         return;
       }
       
@@ -672,11 +677,11 @@ export class GameLoopService {
       const nowMs = now.getTime();
       const remaining = Math.max(0, Math.floor((bettingEndsAtMs - nowMs) / 1000));
       
-      console.log(`Resuming timer with ${remaining} seconds remaining`);
+      logger.debug(LogTag.TIMER, { gameId, remaining }, 'Resuming timer');
       
       // If time has expired, just close betting
       if (remaining <= 0) {
-        console.log(`⏰ Time expired for game ${gameId}, closing betting`);
+        logger.info(LogTag.TIMER, { gameId }, 'Time expired, closing betting');
         await this.closeBetting(gameId);
       } else {
         // Start timer with calculated remaining time
@@ -699,7 +704,7 @@ export class GameLoopService {
        ORDER BY created_at DESC`
     );
     
-    console.log(`Found ${activeGames.rows.length} active games to complete`);
+    logger.info(LogTag.RECOVERY, { count: activeGames.rows.length }, 'Found active games to complete');
     
     for (const game of activeGames.rows) {
       try {

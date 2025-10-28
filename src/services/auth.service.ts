@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { pool } from '../config/database';
 import { redis } from '../config/redis';
 import { User } from '../types/database';
+import { logger, LogTag } from '../utils/logger';
 
 export class AuthService {
   
@@ -31,7 +32,7 @@ export class AuthService {
       
       await client.query('COMMIT');
       
-      console.log(`✅ User registered: ${uid}`);
+      logger.info(LogTag.AUTH, { uid }, 'User registered');
       
       return { uid, balance: 10000 };
       
