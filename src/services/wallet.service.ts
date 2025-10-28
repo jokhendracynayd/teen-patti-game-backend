@@ -366,6 +366,144 @@ export class WalletService {
   // ========================================================================
   
   /**
+   * Refund bet amount to user (for cancelled/stuck games)
+   * Triple idempotency protection to prevent double refunds
+   * 
+   * @param request - Refund request details
+   */
+  async refundBet(request: { uid: string; amount: number; betId: string; gameId: string }): Promise<void> {
+    const { uid, amount, betId, gameId } = request;
+    
+    // Check 1: Was bet actually deducted?
+    const wasDeducted = await redis.get(`bet:${betId}:processed`);
+    if (!wasDeducted) {
+      console.log(`Bet ${betId} was never processed, skipping refund`);
+      return;
+    }
+    
+    // Check 2: Already refunded?
+    const alreadyRefunded = await redis.get(`bet:${betId}:refunded`);
+    if (alreadyRefunded) {
+      console.log(`Bet ${betId} already refunded, skipping`);
+      return;
+    }
+    
+    // Check 3: Acquire lock (prevent concurrent refunds)
+    const lockKey = `lock:refund:${betId}`;
+    const lockAcquired = await redis.set(lockKey, '1', 'EX', 30, 'NX');
+    
+    if (!lockAcquired) {
+      console.log(`Refund already in progress for ${betId}, skipping`);
+      return;
+    }
+    
+    try {
+      // Add balance back
+      await this.addBalance({ uid, amount, betId, gameId });
+      
+      // Mark as refunded permanently
+      await redis.setex(`bet:${betId}:refunded`, 86400, '1'); // 24 hours
+      
+      console.log(`✅ Refunded ${amount} to ${uid} for bet ${betId}`);
+    } finally {
+      await redis.del(lockKey);
+    }
+  }
+
+  /**
+   * Batch add balance for multiple operations for the same user
+   * Accumulates amounts and performs single DB transaction
+   * 
+   * @param operations - Batch operations for same user
+   * @returns Final balance after all additions
+   */
+  async batchAddBalance(operations: {
+    uid: string;
+    amounts: Array<{ amount: number; betId: string; gameId: string }>;
+  }): Promise<number> {
+    const { uid, amounts } = operations;
+    
+    // Calculate total
+    const totalAmount = amounts.reduce((sum, op) => sum + op.amount, 0);
+    
+    if (totalAmount === 0) {
+      return (await this.getBalance(uid)).balance;
+    }
+    
+    // Perform single balance addition with lock
+    return await withLock(`wallet:${uid}`, async () => {
+      const client = await pool.connect();
+      
+      try {
+        await client.query('BEGIN');
+        
+        // Get current balance with lock
+        const result = await client.query(
+          'SELECT balance, is_blocked FROM users WHERE uid = $1 FOR UPDATE',
+          [uid]
+        );
+        
+        if (result.rows.length === 0) {
+          throw new UserNotFoundError(uid);
+        }
+        
+        const { balance: balanceBefore, is_blocked } = result.rows[0];
+        
+        if (is_blocked) {
+          throw new WalletFrozenError(uid);
+        }
+        
+        const balanceAfter = Number(balanceBefore) + Number(totalAmount);
+        console.log(`💰 Batch adding balance: ${balanceBefore} + ${totalAmount} (${amounts.length} operations) = ${balanceAfter}`);
+        
+        // Update balance
+        await client.query(
+          `UPDATE users 
+           SET balance = $1,
+               total_won = total_won + $2,
+               net_profit = net_profit + $2
+           WHERE uid = $3`,
+          [balanceAfter, totalAmount, uid]
+        );
+        
+        // Record transactions
+        const now = new Date();
+        
+        for (const op of amounts) {
+          const id = randomUUID();
+          await client.query(
+            `INSERT INTO transactions 
+             (tx_id, uid, type, amount, balance_before, balance_after, game_id, bet_id, created_at)
+             VALUES ($1, $2, 'refund', $3, $4, $5, $6, $7, $8)`,
+            [id, uid, op.amount, balanceBefore, balanceAfter, op.gameId, op.betId, now]
+          );
+        }
+        
+        // Commit
+        await client.query('COMMIT');
+        
+        // Invalidate cache once
+        await redis.del(`balance:${uid}`);
+        
+        // Mark all as processed
+        for (const op of amounts) {
+          await redis.setex(`refund:${op.betId}:processed`, 86400, '1');
+        }
+        
+        console.log(`✅ Batch balance update: ${amounts.length} operations → ${balanceAfter}`);
+        
+        return balanceAfter;
+        
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    }, 30000);
+  }
+
+  /**
    * Check if user is rate-limited (max 10 bets/second)
    * Uses Redis counter with 1-second window
    * 

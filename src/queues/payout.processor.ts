@@ -46,25 +46,68 @@ export async function processPayout(job: Job<PayoutJobData>): Promise<void> {
       );
     }
     
-    // Step 3: Process each payout
+    // Step 3: Process payouts in batch (group by user)
+    const userPayouts: Record<string, typeof payouts> = {};
+    
+    // Group payouts by user
     for (const payout of payouts) {
-      job.log(`💸 Paying ${payout.amount} to ${payout.uid}`);
-      
-      // Add balance (atomic)
-      await walletService.addBalance({
-        uid: payout.uid,
-        amount: payout.amount,
-        betId: payout.betId,
-        gameId
-      });
-      
-      // Update bet status
-      await client.query(
-        `UPDATE bets 
-         SET status = 'won', payout = $1 
-         WHERE bet_id = $2`,
-        [payout.amount, payout.betId]
-      );
+      if (!userPayouts[payout.uid]) {
+        userPayouts[payout.uid] = [];
+      }
+      userPayouts[payout.uid].push(payout);
+    }
+    
+    // Batch process each user
+    for (const [uid, userPays] of Object.entries(userPayouts)) {
+      try {
+        job.log(`💸 Processing ${userPays.length} payouts for ${uid} totaling ${userPays.reduce((s, p) => s + p.amount, 0)}`);
+        
+        // Use batch balance for multiple wins by same user
+        if (userPays.length > 1) {
+          // Batch balance update
+          await walletService.batchAddBalance({
+            uid,
+            amounts: userPays.map(p => ({
+              amount: p.amount,
+              betId: p.betId,
+              gameId
+            }))
+          });
+          
+          // Update bet statuses
+          for (const payout of userPays) {
+            await client.query(
+              `UPDATE bets 
+               SET status = 'won', payout = $1 
+               WHERE bet_id = $2`,
+              [payout.amount, payout.betId]
+            );
+          }
+          
+          job.log(`✅ Batched ${userPays.length} payouts for ${uid}`);
+        } else {
+          // Single payout - use individual method
+          const payout = userPays[0];
+          await walletService.addBalance({
+            uid,
+            amount: payout.amount,
+            betId: payout.betId,
+            gameId
+          });
+          
+          await client.query(
+            `UPDATE bets 
+             SET status = 'won', payout = $1 
+             WHERE bet_id = $2`,
+            [payout.amount, payout.betId]
+          );
+          
+          job.log(`✅ Paid ${payout.amount} to ${uid}`);
+        }
+      } catch (error) {
+        job.log(`❌ Failed to process payouts for ${uid}: ${error instanceof Error ? error.message : 'Unknown error'}`);
+        throw error;
+      }
     }
     
     // Step 4: Update losing bets
@@ -81,46 +124,46 @@ export async function processPayout(job: Job<PayoutJobData>): Promise<void> {
     // Step 6: Mark as processed
     await redis.setex(`payout:processed:${gameId}`, 86400, '1'); // 24 hours
     
-    // Step 7: Notify winners
-    for (const payout of payouts) {
-      // Get balance AFTER payout (already incremented by addBalance)
-      const balanceResult = await walletService.getBalance(payout.uid);
-      const newBalance = balanceResult.balance;
-      const oldBalance = newBalance - payout.amount;
-      
-      // Emit balance_update event for each winner (for hybrid UX)
-      // Use socket.emit to specific user instead of room
-      const userSockets = await io.in(`user:${payout.uid}`).fetchSockets();
-      if (userSockets.length > 0) {
-        userSockets[0].emit('balance_update', {
+    // Step 7: Notify winners (one event per user, not per bet)
+    for (const [uid, userPays] of Object.entries(userPayouts)) {
+      try {
+        // Get balance AFTER payouts
+        const balanceResult = await walletService.getBalance(uid);
+        const newBalance = balanceResult.balance;
+        
+        // Calculate old balance from new balance and total amount
+        const totalAmount = userPays.reduce((s, p) => s + p.amount, 0);
+        const oldBalance = newBalance - totalAmount;
+        
+        // Emit ONE balance_update per user
+        const userSockets = await io.in(`user:${uid}`).fetchSockets();
+        if (userSockets.length > 0) {
+          userSockets[0].emit('balance_update', {
+            gameId,
+            uid,
+            totalAmount: totalAmount,
+            oldBalance: oldBalance,
+            newBalance: newBalance,
+            reason: 'payout_batch',
+            betCount: userPays.length
+          });
+        }
+        
+        // Also broadcast to main room
+        io.to('main').emit('balance_update', {
           gameId,
-          amount: payout.amount,
+          uid,
+          totalAmount: totalAmount,
           oldBalance: oldBalance,
           newBalance: newBalance,
-          reason: 'payout',
-          betId: payout.betId
+          reason: 'payout_batch',
+          betCount: userPays.length
         });
+        
+        job.log(`📢 Balance update emitted for ${uid}: ${oldBalance} → ${newBalance} (${userPays.length} bets)`);
+      } catch (error) {
+        job.log(`⚠️ Failed to emit balance update for ${uid}: ${error instanceof Error ? error.message : 'Unknown error'}`);
       }
-      
-      // Also broadcast to main room as fallback
-      io.to('main').emit('balance_update', {
-        gameId,
-        amount: payout.amount,
-        oldBalance: oldBalance,
-        newBalance: newBalance,
-        reason: 'payout',
-        betId: payout.betId,
-        uid: payout.uid
-      });
-      
-      // Also emit legacy payout event for backwards compatibility
-      io.to('main').emit('payout', {
-        gameId,
-        amount: payout.amount,
-        balance: newBalance,
-        betId: payout.betId,
-        uid: payout.uid
-      });
     }
     
     job.log(`✅ Payout completed: ${totalPayout} distributed`);

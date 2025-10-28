@@ -125,6 +125,24 @@ export async function processBet(job: Job<BetJobData>): Promise<void> {
       latestBet: { uid, seat, amount, betId }
     });
     
+    // Step 11: Emit balance update after successful deduction
+    // This provides immediate feedback to the user
+    try {
+      const balanceResult = await walletService.getBalance(uid);
+      io.to('main').emit('balance_update', {
+        gameId,
+        uid,
+        newBalance: balanceResult.balance,
+        oldBalance: balanceResult.balance + amount,
+        reason: 'bet_deducted',
+        betId,
+        amount: amount
+      });
+      job.log(`💰 Balance update emitted: ${balanceResult.balance}`);
+    } catch (error) {
+      job.log(`⚠️ Failed to emit balance update: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+    
     job.log(`✅ Bet processed successfully: ${betId}`);
     
   } catch (error: any) {

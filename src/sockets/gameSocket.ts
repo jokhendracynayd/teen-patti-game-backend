@@ -172,7 +172,42 @@ export async function handlePlaceBet(socket: Socket, data: PlaceBetRequest, call
       return;
     }
 
-    // Queue bet
+    // PRE-FLIGHT VALIDATION: Check balance BEFORE queuing
+    const { walletService } = await import('../services/wallet.service');
+    
+    try {
+      const balanceResult = await walletService.getBalance(uid);
+      
+      // Check if user has sufficient balance
+      // Note: This uses cached balance (may be up to 60s old)
+      // Final authoritative check happens in deductBalance with DB lock
+      if (balanceResult.balance < amount) {
+        console.log(`❌ Insufficient balance (cached): ${balanceResult.balance} < ${amount}`);
+        callback({
+          success: false,
+          event: 'bet_failed',
+          error: {
+            code: 'INSUFFICIENT_BALANCE',
+            message: `Insufficient balance. Required: ${amount}, Available: ${balanceResult.balance}`
+          },
+          data: {
+            balance: balanceResult.balance,
+            required: amount
+          },
+          timestamp: new Date().toISOString()
+        });
+        return;
+      }
+      
+      console.log(`✅ Balance check passed: ${balanceResult.balance} >= ${amount}`);
+      
+    } catch (error) {
+      console.error(`Error checking balance:`, error);
+      callback(socketError(socket, SocketErrorCode.SERVER_ERROR, 'SERVER_ERROR', 'Failed to verify balance'));
+      return;
+    }
+
+    // Balance is sufficient, proceed to queue bet
     const betId = randomUUID();
     const result = await queueService.addBet({
       betId,
@@ -184,25 +219,18 @@ export async function handlePlaceBet(socket: Socket, data: PlaceBetRequest, call
       priority: JobPriority.NORMAL
     });
 
-    // Get current balance to send in callback
-    const { walletService } = await import('../services/wallet.service');
-    let currentBalance = 0;
-    try {
-      const balanceResult = await walletService.getBalance(uid);
-      currentBalance = balanceResult.balance;
-    } catch (error) {
-      console.error(`Error getting balance for callback:`, error);
-    }
+    // DON'T send balance here - it hasn't been deducted yet
+    // Balance will be updated after bet is actually processed via balance_update event
     
-    // Send immediate response to client
-    console.log(`✅ Bet queued successfully: ${betId}, sending callback`);
+    // Send success response (without balance)
+    console.log(`✅ Bet queued successfully: ${betId}`);
     callback({
       success: true,
       event: 'bet_queued',
       data: {
         jobId: result.jobId,
-        message: 'Bet queued for processing',
-        balance: currentBalance
+        message: 'Bet queued for processing'
+        // balance removed - will be updated after actual deduction
       },
       timestamp: new Date().toISOString()
     });

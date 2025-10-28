@@ -14,6 +14,7 @@ export class GameLoopService {
   private currentGameId: string | null = null;
   private gameTimer: NodeJS.Timeout | null = null;
   private resultTimer: NodeJS.Timeout | null = null;
+  private activeTimers: Map<string, NodeJS.Timeout> = new Map(); // Track multiple game timers
   
   /**
    * Get or create active game
@@ -86,6 +87,36 @@ export class GameLoopService {
    * Create new game
    */
   async createGame(): Promise<GameState> {
+    // CRITICAL: Complete any existing active game first
+    if (this.currentGameId) {
+      console.log(`🔄 Completing previous game ${this.currentGameId} before starting new one`);
+      try {
+        // Mark current game as completed
+        await pool.query(
+          `UPDATE games SET status = 'completed' 
+           WHERE game_id = $1 AND status != 'completed'`,
+          [this.currentGameId]
+        );
+      } catch (error) {
+        console.error('Error completing previous game:', error);
+      }
+    }
+    
+    // Clear all existing timers before starting new game
+    if (this.gameTimer) {
+      clearInterval(this.gameTimer);
+      this.gameTimer = null;
+    }
+    if (this.resultTimer) {
+      clearInterval(this.resultTimer);
+      this.resultTimer = null;
+    }
+    // Clear all active game timers
+    for (const [gameId, timer] of this.activeTimers.entries()) {
+      clearInterval(timer);
+    }
+    this.activeTimers.clear();
+    
     const gameId = randomUUID();
     this.currentGameId = gameId;
     
@@ -121,11 +152,13 @@ export class GameLoopService {
       // RTP CONTROL: Enforce limits (sample top 100 worst offenders)
       await rtpService.enforceRTPLimits(gameId);
       
-      // Store timer state in Redis (survive restarts)
+      // Store timer state in Redis (survive restarts, enable multi-server sync)
       await redis.setex(`game:${gameId}:state`, 60, 'betting');
+      await redis.set(`game:${gameId}:phase`, 'betting');
       await redis.set(`game:${gameId}:betting_ends_at`, bettingEndsAt.toISOString());
+      await redis.setex(`game:${gameId}:active`, 60, Date.now().toString()); // Timestamp for sync
       
-      // Start betting timer
+      // Start betting timer with Redis persistence
       this.startBettingTimer(gameId, 30);
       
       // Broadcast to FIXED room (all users always in 'main' room)
@@ -156,31 +189,32 @@ export class GameLoopService {
   }
   
   /**
-   * Start betting countdown timer (uses database time for accuracy)
+   * Start betting countdown timer with Redis persistence
+   * Ensures accuracy across server restarts and multi-server environments
    */
   private startBettingTimer(gameId: string, seconds: number): void {
-    this.gameTimer = setInterval(async () => {
+    // Check if timer already exists for this game
+    if (this.activeTimers.has(gameId)) {
+      console.log(`⚠️ Timer already running for game ${gameId}, skipping`);
+      return;
+    }
+    
+    let remaining = seconds; // Start with initial seconds
+    
+    const timer = setInterval(async () => {
       try {
-        // Calculate remaining time from database (authoritative source)
-        const result = await pool.query(
-          'SELECT betting_ends_at FROM games WHERE game_id = $1',
-          [gameId]
-        );
+        // Update timer in Redis every second for persistence and sync
+        const redisTimeRemaining = await redis.get(`game:${gameId}:time_remaining`);
         
-        if (result.rows.length === 0) {
-          clearInterval(this.gameTimer!);
-          return;
+        // Use Redis value if it exists, otherwise use local value
+        if (redisTimeRemaining) {
+          remaining = parseInt(redisTimeRemaining, 10);
+        } else {
+          // Store in Redis if not exists
+          await redis.setex(`game:${gameId}:time_remaining`, 60, remaining.toString());
         }
         
-        const bettingEndsAt = result.rows[0].betting_ends_at;
-        const now = new Date();
-        
-        // Convert to UTC timestamps to avoid timezone issues
-        const bettingEndsAtMs = new Date(bettingEndsAt).getTime();
-        const nowMs = now.getTime();
-        const remaining = Math.max(0, Math.floor((bettingEndsAtMs - nowMs) / 1000));
-        
-        // Broadcast timer update every second for smooth countdown
+        // Broadcast timer update to all clients
         io.to('main').emit('timer_update', {
           gameId,
           phase: GamePhase.BETTING,
@@ -188,23 +222,48 @@ export class GameLoopService {
         });
         
         if (remaining <= 0) {
-          clearInterval(this.gameTimer!);
-          // Only close betting once (check if already closed)
-          const gameCheck = await pool.query(
-            'SELECT status FROM games WHERE game_id = $1',
-            [gameId]
-          );
+          clearInterval(timer);
+          this.activeTimers.delete(gameId);
+          await redis.del(`game:${gameId}:time_remaining`);
           
-          // Only close if still in betting phase
-          if (gameCheck.rows.length > 0 && gameCheck.rows[0].status === 'betting') {
-            await this.closeBetting(gameId);
+          // Idempotency check: Only process if still in betting phase
+          const lockKey = `lock:game:${gameId}:close_betting`;
+          const lockAcquired = await redis.set(lockKey, '1', 'EX', 30, 'NX');
+          
+          if (!lockAcquired) {
+            console.log(`🔒 Skipping close betting for ${gameId} (already processing)`);
+            return;
           }
+          
+          try {
+            const gameCheck = await pool.query(
+              'SELECT status FROM games WHERE game_id = $1',
+              [gameId]
+            );
+            
+            // Only close if still in betting phase (idempotent)
+            if (gameCheck.rows.length > 0 && gameCheck.rows[0].status === 'betting') {
+              await this.closeBetting(gameId);
+            }
+          } catch (error) {
+            console.error('Error closing betting:', error);
+          } finally {
+            // Release lock after 30 seconds
+            setTimeout(() => redis.del(lockKey), 30000);
+          }
+        } else {
+          remaining--; // Decrement every second
+          await redis.setex(`game:${gameId}:time_remaining`, 60, remaining.toString());
         }
       } catch (error) {
         console.error('Timer error:', error);
-        clearInterval(this.gameTimer!);
+        clearInterval(timer);
+        this.activeTimers.delete(gameId);
       }
     }, 1000);
+    
+    // Store timer in map
+    this.activeTimers.set(gameId, timer);
   }
   
   /**
@@ -213,16 +272,35 @@ export class GameLoopService {
   async closeBetting(gameId: string): Promise<void> {
     console.log(`⏰ Betting closed for game: ${gameId}`);
     
+    // Idempotency check: Has this game already been closed?
+    const alreadyClosed = await redis.get(`game:${gameId}:closed`);
+    if (alreadyClosed) {
+      console.log(`⚠️ Game ${gameId} already closed, skipping`);
+      return;
+    }
+    
     const client = await pool.connect();
     
     try {
       await client.query('BEGIN');
       
-      // Update status
-      await client.query(
-        `UPDATE games SET status = 'dealing' WHERE game_id = $1`,
+      // Update status with idempotency check
+      const updateResult = await client.query(
+        `UPDATE games SET status = 'dealing' 
+         WHERE game_id = $1 AND status = 'betting'
+         RETURNING game_id`,
         [gameId]
       );
+      
+      // If no rows updated, game was already in different state
+      if (updateResult.rows.length === 0) {
+        await client.query('ROLLBACK');
+        console.log(`⚠️ Game ${gameId} not in betting state, skipping close`);
+        return;
+      }
+      
+      // Mark as closed in Redis (idempotency)
+      await redis.setex(`game:${gameId}:closed`, 60, '1');
       
       // Broadcast betting closed
       io.to('main').emit('betting_closed', { gameId });
@@ -291,13 +369,14 @@ export class GameLoopService {
       const winningPot = pots[`seat_${winner.toLowerCase()}_total`];
       const totalPayout = winningPot * 3;
       
-      // Record game result
+      // Record game result (idempotent: ON CONFLICT DO NOTHING)
       await client.query(
         `INSERT INTO game_results 
          (game_id, winning_seat, seat_a_hand_rank, seat_b_hand_rank, seat_c_hand_rank,
           seat_a_total_bets, seat_b_total_bets, seat_c_total_bets,
           total_pot, total_payout, house_profit, rtp_percentage, ended_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+         ON CONFLICT (game_id) DO NOTHING`,
         [
           gameId, winner,
           handA.rank, handB.rank, handC.rank,
@@ -358,34 +437,14 @@ export class GameLoopService {
   }
   
   /**
-   * Start result display timer (5 seconds) - uses database time for accuracy
+   * Start result display timer (5 seconds) - client-side, no DB queries
    */
   private startResultTimer(gameId: string, gameResult?: any, winningBetsList: any[] = [], totalPayout: number = 0): void {
+    let remaining = 5; // 5 seconds countdown
+    
     this.resultTimer = setInterval(async () => {
       try {
-        // Calculate remaining time from result_end_time stored in database
-        const result = await pool.query(
-          'SELECT end_time FROM games WHERE game_id = $1',
-          [gameId]
-        );
-        
-        if (result.rows.length === 0) {
-          clearInterval(this.resultTimer!);
-          return;
-        }
-        
-        const endTime = result.rows[0].end_time;
-        if (!endTime) {
-          clearInterval(this.resultTimer!);
-          return;
-        }
-        
-        // Calculate remaining (5 seconds after end_time)
-        const resultEndTime = new Date(endTime.getTime() + 5000);
-        const now = new Date();
-        const remaining = Math.max(0, Math.floor((resultEndTime.getTime() - now.getTime()) / 1000));
-        
-        // Broadcast timer update every second for smooth countdown
+        // Broadcast timer update every second
         io.to('main').emit('timer_update', {
           gameId,
           phase: GamePhase.RESULT,
@@ -421,6 +480,8 @@ export class GameLoopService {
           setTimeout(async () => {
             await this.completeGame(gameId);
           }, 5000); // 5 second delay
+        } else {
+          remaining--;
         }
       } catch (error) {
         console.error('Result timer error:', error);
@@ -435,11 +496,126 @@ export class GameLoopService {
   async completeGame(gameId: string): Promise<void> {
     console.log(`✅ Game completed: ${gameId}`);
     
-    // Mark game as completed
+    // CRITICAL: Check game status and handle pending bets
+    try {
+      const gameStatus = await pool.query(
+        `SELECT status, winning_seat FROM games WHERE game_id = $1`,
+        [gameId]
+      );
+      
+      if (gameStatus.rows.length === 0) {
+        console.error(`Game ${gameId} not found`);
+        return;
+      }
+      
+      const { status, winning_seat } = gameStatus.rows[0];
+      
+      const pendingBets = await pool.query(
+        `SELECT bet_id, uid, seat, amount FROM bets 
+         WHERE game_id = $1 AND status = 'pending'`,
+        [gameId]
+      );
+      
+      if (pendingBets.rows.length > 0) {
+        console.log(`💰 Processing ${pendingBets.rows.length} pending bets for game ${gameId}`);
+        
+        const { walletService } = await import('./wallet.service');
+        
+        // Accumulate operations by user
+        const userOperations: Record<string, {
+          refunds: Array<{ amount: number; betId: string; gameId: string }>;
+          wins: Array<{ amount: number; betId: string; gameId: string }>;
+          losses: Array<{ betId: string }>;
+        }> = {};
+        
+        for (const bet of pendingBets.rows) {
+          if (!userOperations[bet.uid]) {
+            userOperations[bet.uid] = { refunds: [], wins: [], losses: [] };
+          }
+          
+          if (status === 'result' && winning_seat) {
+            if (bet.seat === winning_seat) {
+              // Winner
+              const winAmount = bet.amount * 3;
+              userOperations[bet.uid].wins.push({
+                amount: winAmount,
+                betId: bet.bet_id,
+                gameId
+              });
+            } else {
+              // Loser
+              userOperations[bet.uid].losses.push({
+                betId: bet.bet_id
+              });
+            }
+          } else {
+            // No winner: refund
+            userOperations[bet.uid].refunds.push({
+              amount: bet.amount,
+              betId: bet.bet_id,
+              gameId
+            });
+          }
+        }
+        
+        // Batch process each user
+        for (const [uid, ops] of Object.entries(userOperations)) {
+          try {
+            // Process wins (batch)
+            if (ops.wins.length > 0) {
+              await walletService.batchAddBalance({ uid, amounts: ops.wins });
+              for (const win of ops.wins) {
+                await pool.query(
+                  `UPDATE bets SET status = 'won', payout = $1 WHERE bet_id = $2`,
+                  [win.amount, win.betId]
+                );
+              }
+              console.log(`✅ Batched ${ops.wins.length} wins for ${uid}`);
+            }
+            
+            // Process refunds (batch)
+            if (ops.refunds.length > 0) {
+              await walletService.batchAddBalance({ uid, amounts: ops.refunds });
+              for (const refund of ops.refunds) {
+                await pool.query(
+                  `UPDATE bets SET status = 'refunded' WHERE bet_id = $1`,
+                  [refund.betId]
+                );
+              }
+              console.log(`✅ Batched ${ops.refunds.length} refunds for ${uid}`);
+            }
+            
+            // Process losses
+            for (const loss of ops.losses) {
+              await pool.query(
+                `UPDATE bets SET status = 'lost' WHERE bet_id = $1`,
+                [loss.betId]
+              );
+            }
+            
+          } catch (error) {
+            console.error(`❌ Failed to process bets for ${uid}:`, error);
+          }
+        }
+      }
+    } catch (error) {
+      console.error('Error processing bets:', error);
+    }
+    
+    // Mark game as completed (idempotent: only update if not already completed)
     await pool.query(
-      `UPDATE games SET status = 'completed' WHERE game_id = $1`,
+      `UPDATE games SET status = 'completed' 
+       WHERE game_id = $1 AND status != 'completed'`,
       [gameId]
     );
+    
+    // Clean up Redis keys
+    await redis.del(`game:${gameId}:state`);
+    await redis.del(`game:${gameId}:phase`);
+    await redis.del(`game:${gameId}:betting_ends_at`);
+    await redis.del(`game:${gameId}:active`);
+    await redis.del(`game:${gameId}:closed`);
+    await redis.del(`game:${gameId}:time_remaining`);
     
     // Check if users still connected
     const userCount = await this.getConnectedUserCount();
@@ -470,8 +646,45 @@ export class GameLoopService {
   async resumeBettingTimer(gameId: string): Promise<void> {
     console.log(`▶️ Resuming betting timer for game: ${gameId}`);
     
-    // Start timer with database time
-    this.startBettingTimer(gameId, 0); // Will calculate from DB
+    try {
+      // Calculate remaining time from database
+      const result = await pool.query(
+        'SELECT betting_ends_at, status FROM games WHERE game_id = $1',
+        [gameId]
+      );
+      
+      if (result.rows.length === 0) {
+        console.error(`Game not found: ${gameId}`);
+        return;
+      }
+      
+      const { betting_ends_at, status } = result.rows[0];
+      
+      // If not in betting phase, skip
+      if (status !== 'betting') {
+        console.log(`⚠️ Game ${gameId} not in betting phase (${status}), skipping timer`);
+        return;
+      }
+      
+      const bettingEndsAt = new Date(betting_ends_at);
+      const now = new Date();
+      const bettingEndsAtMs = bettingEndsAt.getTime();
+      const nowMs = now.getTime();
+      const remaining = Math.max(0, Math.floor((bettingEndsAtMs - nowMs) / 1000));
+      
+      console.log(`Resuming timer with ${remaining} seconds remaining`);
+      
+      // If time has expired, just close betting
+      if (remaining <= 0) {
+        console.log(`⏰ Time expired for game ${gameId}, closing betting`);
+        await this.closeBetting(gameId);
+      } else {
+        // Start timer with calculated remaining time
+        this.startBettingTimer(gameId, remaining);
+      }
+    } catch (error) {
+      console.error(`Error resuming timer for game ${gameId}:`, error);
+    }
   }
   
   /**
