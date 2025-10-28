@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+  <title>🎴 Teen Patti Live</title>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      background: linear-gradient(135deg, #1e3c72 0%, #2a5298 50%, #667eea 100%);
+      min-height: 100vh;
+      padding: 10px;
+      -webkit-font-smoothing: antialiased;
+    }
+    
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+    
+    .header {
+      background: rgba(255, 255, 255, 0.98);
+      padding: 15px;
+      border-radius: 15px;
+      margin-bottom: 15px;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+      backdrop-filter: blur(10px);
+    }
+    
+    .header-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    
+    h1 {
+      color: #1e3c72;
+      margin: 0;
+      font-size: 24px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    
+    .balance-card {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      padding: 12px 20px;
+      border-radius: 10px;
+      color: white;
+      text-align: center;
+      font-size: 28px;
+      font-weight: bold;
+      box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
+      animation: pulse 2s infinite;
+    }
+    
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.02); }
+    }
+    
+    .balance-label {
+      font-size: 12px;
+      opacity: 0.9;
+      margin-bottom: 4px;
+    }
+    
+    .balance-value {
+      font-size: 32px;
+      letter-spacing: 1px;
+    }
+    
+    .user-info {
+      font-size: 11px;
+      color: #666;
+      padding: 8px 12px;
+      background: #f8f9fa;
+      border-radius: 8px;
+      display: inline-block;
+      margin-top: 8px;
+    }
+    
+    .user-info strong {
+      color: #333;
+    }
+    
+    .status-container {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      animation: blink 1.5s infinite;
+    }
+    
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    
+    .status {
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-weight: 600;
+      font-size: 12px;
+      display: inline-block;
+    }
+    
+    .status.connected .status-dot { background: #28a745; }
+    .status.connected { background: #d4edda; color: #155724; }
+    
+    .status.disconnected .status-dot { background: #dc3545; }
+    .status.disconnected { background: #f8d7da; color: #721c24; }
+    
+    .status.betting .status-dot { background: #ffc107; }
+    .status.betting { background: #fff3cd; color: #856404; }
+    
+    .status.result .status-dot { background: #17a2b8; }
+    .status.result { background: #d1ecf1; color: #0c5460; }
+    
+    .game-board {
+      background: rgba(255, 255, 255, 0.98);
+      padding: 20px;
+      border-radius: 15px;
+      margin-bottom: 15px;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+      backdrop-filter: blur(10px);
+    }
+    
+    .timer-container {
+      background: linear-gradient(135deg, #ff6b6b 0%, #ee5a6f 100%);
+      color: white;
+      text-align: center;
+      padding: 20px;
+      border-radius: 15px;
+      margin-bottom: 20px;
+      box-shadow: 0 8px 24px rgba(255, 107, 107, 0.3);
+      position: relative;
+      overflow: hidden;
+    }
+    
+    .timer-label {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 2px;
+      margin-bottom: 8px;
+      opacity: 0.9;
+    }
+    
+    .timer {
+      font-size: 56px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      text-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+      animation: timerBeat 1s infinite;
+    }
+    
+    @keyframes timerBeat {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.05); }
+    }
+    
+    .seats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin: 20px 0;
+    }
+    
+    .seat {
+      background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);
+      padding: 15px;
+      border-radius: 12px;
+      text-align: center;
+      border: 2px solid transparent;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      position: relative;
+      overflow: hidden;
+    }
+    
+    .seat::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 3px;
+      background: linear-gradient(90deg, #667eea, #764ba2);
+      transform: scaleX(0);
+      transition: transform 0.3s;
+    }
+    
+    .seat:hover::before,
+    .seat.active::before {
+      transform: scaleX(1);
+    }
+    
+    .seat h3 {
+      margin-bottom: 10px;
+      font-size: 20px;
+      color: #333;
+      font-weight: 700;
+    }
+    
+    .bet-info {
+      margin: 8px 0;
+    }
+    
+    .your-bet {
+      font-size: 13px;
+      color: #17a2b8;
+      font-weight: 600;
+      margin: 4px 0;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 6px;
+    }
+    
+    .pot {
+      font-size: 15px;
+      color: #28a745;
+      font-weight: bold;
+      margin: 4px 0;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 6px;
+    }
+    
+    .bet-input {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    
+    .bet-input input {
+      flex: 1;
+      padding: 12px;
+      border: 2px solid #ddd;
+      border-radius: 8px;
+      font-size: 15px;
+      background: white;
+      transition: all 0.3s;
+    }
+    
+    .bet-input input:focus {
+      outline: none;
+      border-color: #667eea;
+      box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+    }
+    
+    .bet-input button {
+      padding: 12px 24px;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 15px;
+      font-weight: bold;
+      transition: all 0.3s;
+      box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3);
+      touch-action: manipulation;
+    }
+    
+    .bet-input button:active {
+      transform: scale(0.95);
+      box-shadow: 0 2px 8px rgba(102, 126, 234, 0.2);
+    }
+    
+    .bet-input button:hover:not(:disabled) {
+      background: linear-gradient(135deg, #5568d3 0%, #653896 100%);
+      box-shadow: 0 6px 20px rgba(102, 126, 234, 0.4);
+    }
+    
+    .bet-input button:disabled {
+      background: #e0e0e0;
+      color: #9e9e9e;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+    
+    .result {
+      background: linear-gradient(135deg, #28a745 0%, #20c997 100%);
+      color: white;
+      padding: 20px;
+      border-radius: 12px;
+      margin: 20px 0;
+      text-align: center;
+      box-shadow: 0 8px 24px rgba(40, 167, 69, 0.3);
+      animation: slideIn 0.5s ease-out;
+    }
+    
+    @keyframes slideIn {
+      from {
+        opacity: 0;
+        transform: translateY(-20px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    
+    .log-container {
+      background: rgba(255, 255, 255, 0.98);
+      border-radius: 12px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
+      overflow: hidden;
+    }
+    
+    .log-header {
+      background: #f8f9fa;
+      padding: 10px 15px;
+      font-weight: 600;
+      font-size: 13px;
+      color: #333;
+      border-bottom: 1px solid #e9ecef;
+    }
+    
+    .log {
+      background: #1e1e1e;
+      color: #d4d4d4;
+      padding: 15px;
+      height: 150px;
+      overflow-y: auto;
+      font-family: 'Courier New', monospace;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+    
+    .log::-webkit-scrollbar {
+      width: 8px;
+    }
+    
+    .log::-webkit-scrollbar-track {
+      background: #2d2d2d;
+      border-radius: 4px;
+    }
+    
+    .log::-webkit-scrollbar-thumb {
+      background: #555;
+      border-radius: 4px;
+    }
+    
+    .log::-webkit-scrollbar-thumb:hover {
+      background: #777;
+    }
+    
+    /* Mobile Optimizations */
+    @media (max-width: 768px) {
+      body {
+        padding: 8px;
+      }
+      
+      .header {
+        padding: 12px;
+      }
+      
+      h1 {
+        font-size: 20px;
+      }
+      
+      .balance-card {
+        padding: 10px 16px;
+      }
+      
+      .balance-value {
+        font-size: 24px;
+      }
+      
+      .game-board {
+        padding: 15px;
+      }
+      
+      .timer {
+        font-size: 42px;
+      }
+      
+      .timer-label {
+        font-size: 11px;
+      }
+      
+      .seats {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+      
+      .seat h3 {
+        font-size: 18px;
+      }
+      
+      .bet-input {
+        flex-direction: column;
+      }
+      
+      .bet-input button {
+        width: 100%;
+        padding: 14px;
+        font-size: 16px;
+      }
+      
+      .log {
+        height: 120px;
+        font-size: 11px;
+      }
+      
+      .timer-container {
+        padding: 15px;
+      }
+    }
+    
+    @media (max-width: 480px) {
+      .balance-card {
+        padding: 10px 12px;
+      }
+      
+      .balance-value {
+        font-size: 20px;
+      }
+      
+      .timer {
+        font-size: 36px;
+      }
+      
+      .seat {
+        padding: 12px;
+      }
+      
+      .seat h3 {
+        font-size: 16px;
+      }
+    }
+    
+    /* Landscape Mode */
+    @media (max-width: 768px) and (orientation: landscape) {
+      .seats {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      
+      .log {
+        height: 80px;
+      }
+    }
+    
+    /* Tablet */
+    @media (min-width: 769px) and (max-width: 1024px) {
+      .seats {
+        grid-template-columns: repeat(3, 1fr);
+        gap: 15px;
+      }
+    }
+    
+    /* Dark mode support */
+    @media (prefers-color-scheme: dark) {
+      body {
+        background: linear-gradient(135deg, #0f2027 0%, #203a43 50%, #2c5364 100%);
+      }
+    }
+    
+    /* Notification animations */
+    @keyframes slideDown {
+      from {
+        opacity: 0;
+        transform: translate(-50%, -20px);
+      }
+      to {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+    }
+    
+    @keyframes slideUp {
+      from {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+      to {
+        opacity: 0;
+        transform: translate(-50%, -20px);
+      }
+    }
+    
+    /* Loading spinner */
+    .loading {
+      display: inline-block;
+      width: 16px;
+      height: 16px;
+      border: 2px solid #ffffff33;
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="header-top">
+        <h1>🎴 Teen Patti</h1>
+        <div class="balance-card">
+          <div class="balance-label">Balance</div>
+          <div class="balance-value"><span id="balance">Loading...</span></div>
+        </div>
+      </div>
+      <div class="user-info">
+        <strong>UID:</strong> <span id="uid-display">Loading...</span> | 
+        <strong>Session:</strong> <span id="session-display">Loading...</span>
+      </div>
+      <div class="status-container">
+        <span class="status-dot"></span>
+        <span id="status" class="status disconnected">Connecting...</span>
+      </div>
+    </div>
+    
+    <div class="game-board">
+      <div class="timer-container">
+        <div class="timer-label">Time Remaining</div>
+        <div class="timer" id="timer">30</div>
+      </div>
+      
+      <div class="seats">
+        <div class="seat" id="seatA">
+          <h3>♠️ Seat A</h3>
+          <div class="bet-info">
+            <div class="your-bet">💰 Your Bet: <span id="yourBetA">0</span></div>
+            <div class="pot">🏆 Total Pot: <span id="potA">0</span></div>
+          </div>
+          <div class="bet-input">
+            <input type="number" id="betA" placeholder="Enter amount" value="100" min="1" disabled>
+            <button id="btnA" disabled>🎲 Bet</button>
+          </div>
+        </div>
+        
+        <div class="seat" id="seatB">
+          <h3>♣️ Seat B</h3>
+          <div class="bet-info">
+            <div class="your-bet">💰 Your Bet: <span id="yourBetB">0</span></div>
+            <div class="pot">🏆 Total Pot: <span id="potB">0</span></div>
+          </div>
+          <div class="bet-input">
+            <input type="number" id="betB" placeholder="Enter amount" value="100" min="1" disabled>
+            <button id="btnB" disabled>🎲 Bet</button>
+          </div>
+        </div>
+        
+        <div class="seat" id="seatC">
+          <h3>♦️ Seat C</h3>
+          <div class="bet-info">
+            <div class="your-bet">💰 Your Bet: <span id="yourBetC">0</span></div>
+            <div class="pot">🏆 Total Pot: <span id="potC">0</span></div>
+          </div>
+          <div class="bet-input">
+            <input type="number" id="betC" placeholder="Enter amount" value="100" min="1" disabled>
+            <button id="btnC" disabled>🎲 Bet</button>
+          </div>
+        </div>
+      </div>
+      
+      <div id="result"></div>
+    </div>
+    
+    <div class="log-container">
+      <div class="log-header">📝 Activity Log</div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+  
+  <script>
+    // Get UID and session ID from URL parameters
+    const urlParams = new URLSearchParams(window.location.search);
+    const uid = urlParams.get('uid') || 'test-user-001';
+    const sessionId = urlParams.get('sessionId') || 'test-session-001';
+    
+    // Display user info
+    console.log(`🎮 User ID: ${uid}`);
+    console.log(`🔐 Session ID: ${sessionId}`);
+    
+    // State
+    let gameId = null;
+    let phase = 'idle';
+    let timeRemaining = 0;
+    let balance = null; // Will be set from server
+    let myBets = { A: 0, B: 0, C: 0 }; // Track local bets for winnings calculation
+    let confirmedWinnings = null; // Server-confirmed winnings
+    
+    // Initialize Socket.IO with URL parameters
+    // Connect to the current server (works for both localhost and production)
+    const socketUrl = window.location.origin;
+    const socket = io(socketUrl, {
+      query: {
+        uid: uid,
+        sessionId: sessionId
+      }
+    });
+    
+    // UI elements
+    const balanceEl = document.getElementById('balance');
+    const statusEl = document.getElementById('status');
+    const timerEl = document.getElementById('timer');
+    const potsEl = { A: document.getElementById('potA'), B: document.getElementById('potB'), C: document.getElementById('potC') };
+    const yourBetsEl = { A: document.getElementById('yourBetA'), B: document.getElementById('yourBetB'), C: document.getElementById('yourBetC') };
+    const betsEl = { A: document.getElementById('betA'), B: document.getElementById('betB'), C: document.getElementById('betC') };
+    const btnEl = { A: document.getElementById('btnA'), B: document.getElementById('btnB'), C: document.getElementById('btnC') };
+    const resultEl = document.getElementById('result');
+    const logEl = document.getElementById('log');
+    const uidDisplay = document.getElementById('uid-display');
+    const sessionDisplay = document.getElementById('session-display');
+    
+    // Display UID and session ID
+    uidDisplay.textContent = uid;
+    sessionDisplay.textContent = sessionId;
+    
+    function log(message) {
+      const time = new Date().toLocaleTimeString();
+      logEl.innerHTML += `[${time}] ${message}<br>`;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    
+    // Socket events
+    socket.on('connect', () => {
+      log('✅ Connected to server');
+      statusEl.textContent = 'Connected';
+      statusEl.className = 'status connected';
+    });
+    
+    socket.on('disconnect', () => {
+      log('❌ Disconnected from server');
+      statusEl.textContent = 'Disconnected';
+      statusEl.className = 'status disconnected';
+    });
+    
+    socket.on('game:current', (response) => {
+      if (response.success) {
+        const state = response.data;
+        gameId = state.gameId;
+        phase = state.phase;
+        timeRemaining = state.timeRemaining;
+        
+        log(`📊 Game: ${gameId}, Phase: ${phase}, Time: ${timeRemaining}s`);
+        
+        // Update balance if provided
+        if (state.balance !== undefined) {
+          balance = state.balance;
+          updateBalanceDisplay(balance);
+        }
+        
+        updateGameState(state);
+      }
+    });
+    
+    socket.on('game_starting', (data) => {
+      log(`🎮 New game starting: ${data.gameId}`);
+      gameId = data.gameId;
+      phase = 'betting';
+      
+      // Reset pots and local bets when new game starts
+      potsEl.A.textContent = '0';
+      potsEl.B.textContent = '0';
+      potsEl.C.textContent = '0';
+      yourBetsEl.A.textContent = '0';
+      yourBetsEl.B.textContent = '0';
+      yourBetsEl.C.textContent = '0';
+      resultEl.innerHTML = ''; // Clear previous results
+      myBets = { A: 0, B: 0, C: 0 }; // Reset local bet tracking
+      confirmedWinnings = null; // Reset winnings tracking
+      
+      enableBetting();
+    });
+    
+    socket.on('timer_update', (data) => {
+      timeRemaining = data.timeRemaining;
+      timerEl.textContent = timeRemaining;
+      
+      if (data.phase === 'result') {
+        disableBetting();
+        statusEl.textContent = 'Showing Results...';
+        statusEl.className = 'status result';
+      }
+    });
+    
+    socket.on('pot_update', (data) => {
+      log(`💰 Pot updated: A=${data.pots.seat_a_total}, B=${data.pots.seat_b_total}, C=${data.pots.seat_c_total}`);
+      
+      if (data.pots) {
+        potsEl.A.textContent = data.pots.seat_a_total || 0;
+        potsEl.B.textContent = data.pots.seat_b_total || 0;
+        potsEl.C.textContent = data.pots.seat_c_total || 0;
+      }
+    });
+    
+    socket.on('betting_closed', (data) => {
+      log(`⏰ Betting closed for game: ${data.gameId}`);
+      disableBetting();
+      statusEl.textContent = 'Processing...';
+      statusEl.className = 'status result';
+    });
+    
+    socket.on('game_result', (data) => {
+      log(`🏆 Winner: Seat ${data.winningSeat}`);
+      
+      const winningSeat = data.winningSeat;
+      const multiplier = data.winningMultiplier || 3;
+      const estimatedWinnings = myBets[winningSeat] * multiplier;
+      
+      let resultHTML = `
+        <h3>Winner: Seat ${winningSeat}!</h3>
+        <p>Hands: A=${data.hands.A.rank}, B=${data.hands.B.rank}, C=${data.hands.C.rank}</p>
+      `;
+      
+      // Show estimated winnings if user bet on winning seat
+      if (myBets[winningSeat] > 0) {
+        resultHTML += `
+          <p style="color: #28a745; font-weight: bold; font-size: 18px;">
+            🎉 You might have won: ${estimatedWinnings}
+          </p>
+        `;
+        confirmedWinnings = null; // Reset until balance update
+      } else {
+        resultHTML += `<p>You didn't bet on the winning seat.</p>`;
+      }
+      
+      resultEl.innerHTML = resultHTML;
+      
+      // Reset local bets for next game
+      myBets = { A: 0, B: 0, C: 0 };
+      
+      // Reset "Your Bet" display
+      yourBetsEl.A.textContent = '0';
+      yourBetsEl.B.textContent = '0';
+      yourBetsEl.C.textContent = '0';
+    });
+    
+    socket.on('bet_queued', (response) => {
+      if (response.success) {
+        log(`✅ Bet queued: ${response.data.message}`);
+        // Track local bet for winnings calculation (will be reset on next game)
+        // Note: This is optimistic, server will confirm via balance update
+      }
+    });
+    
+    socket.on('balance_update', (data) => {
+      // Only update balance if it's for this user
+      if (data.newBalance !== undefined) {
+        // Check if this is for the current user (uid matches or uid is not specified for broadcast)
+        if (!data.uid || data.uid === uid) {
+          // Calculate confirmed winnings BEFORE updating balance
+          let showConfirmedMessage = false;
+          if (confirmedWinnings === null && phase === 'result' && data.oldBalance !== undefined) {
+            confirmedWinnings = data.newBalance - data.oldBalance;
+            
+            if (confirmedWinnings > 0) {
+              showConfirmedMessage = true;
+            } else if (confirmedWinnings === 0) {
+              log(`ℹ️ No winnings confirmed (balance unchanged)`);
+            }
+          }
+          
+          // NOW update the balance (after calculating winnings)
+          balance = data.newBalance;
+          updateBalanceDisplay(balance);
+          log(`💰 Balance updated to: ${balance}`);
+          
+          // Show confirmed message if user won
+          if (showConfirmedMessage && confirmedWinnings > 0) {
+            resultEl.innerHTML += `
+              <p style="color: #28a745; font-weight: bold; font-size: 16px; margin-top: 10px;">
+                ✅ Balance updated! You won ${confirmedWinnings}!
+              </p>
+            `;
+            log(`💰 Confirmed winnings: ${confirmedWinnings}`);
+          }
+        }
+      }
+    });
+    
+    socket.on('error', (error) => {
+      log(`❌ Error: ${error.error.message}`);
+      showNotification(error.error.message, 'error');
+    });
+    
+    // Bet handling
+    function placeBet(seat) {
+      const amount = parseInt(betsEl[seat].value);
+      
+      if (!amount || amount <= 0) {
+        showNotification('Enter valid bet amount', 'error');
+        return;
+      }
+      
+      if (amount > balance) {
+        showNotification('Insufficient balance', 'error');
+        return;
+      }
+      
+      // Don't update myBets yet - wait for server confirmation
+      // This prevents showing "Your Bet: 1400" when total pot is only 1300
+      const oldBet = myBets[seat];
+      
+      socket.emit('place_bet', {
+        gameId: gameId,
+        seat: seat,
+        amount: amount,
+        uid: uid
+      }, (response) => {
+        // Handle null/undefined response
+        if (!response) {
+          log(`❌ No response from server`);
+          console.warn('No callback response from place_bet');
+          return;
+        }
+        
+        console.log('✅ Got callback response:', response);
+        
+        if (response.success) {
+          // DON'T update balance from callback - it hasn't been deducted yet
+          // Balance will be updated when bet is actually processed
+          
+          // ONLY NOW update local bet tracking after server confirms success
+          myBets[seat] += amount;
+          yourBetsEl[seat].textContent = myBets[seat].toLocaleString();
+          
+          log(`✅ Bet queued successfully: ${seat} - ${amount}`);
+          
+          // Add visual feedback
+          const seatEl = document.getElementById(`seat${seat}`);
+          seatEl.classList.add('active');
+          setTimeout(() => seatEl.classList.remove('active'), 2000);
+          
+        } else {
+          log(`❌ Bet failed: ${response.error?.message || 'Unknown error'}`);
+          // Use better mobile-friendly notification
+          showNotification(`Bet failed: ${response.error?.message || 'Unknown error'}`, 'error');
+          // Don't update myBets since bet failed
+        }
+      });
+    }
+    
+    // Mobile-friendly notification function
+    function showNotification(message, type = 'info') {
+      const notification = document.createElement('div');
+      notification.style.cssText = `
+        position: fixed;
+        top: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: ${type === 'error' ? '#dc3545' : '#667eea'};
+        color: white;
+        padding: 12px 24px;
+        border-radius: 8px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+        z-index: 1000;
+        font-size: 14px;
+        font-weight: 600;
+        animation: slideDown 0.3s ease-out;
+      `;
+      notification.textContent = message;
+      document.body.appendChild(notification);
+      
+      setTimeout(() => {
+        notification.style.animation = 'slideUp 0.3s ease-out';
+        setTimeout(() => notification.remove(), 300);
+      }, 3000);
+    }
+    
+    btnEl.A.onclick = () => placeBet('A');
+    btnEl.B.onclick = () => placeBet('B');
+    btnEl.C.onclick = () => placeBet('C');
+    
+    function enableBetting() {
+      statusEl.textContent = 'Betting Phase';
+      statusEl.className = 'status betting';
+      
+      ['A', 'B', 'C'].forEach(seat => {
+        betsEl[seat].disabled = false;
+        btnEl[seat].disabled = false;
+      });
+    }
+    
+    function disableBetting() {
+      ['A', 'B', 'C'].forEach(seat => {
+        betsEl[seat].disabled = true;
+        btnEl[seat].disabled = true;
+      });
+    }
+    
+    function updateGameState(state) {
+      gameId = state.gameId;
+      phase = state.phase;
+      timeRemaining = state.timeRemaining;
+      
+      if (state.pots) {
+        potsEl.A.textContent = state.pots.A;
+        potsEl.B.textContent = state.pots.B;
+        potsEl.C.textContent = state.pots.C;
+      }
+      
+      if (phase === 'betting') {
+        enableBetting();
+      } else {
+        disableBetting();
+      }
+      
+      timerEl.textContent = timeRemaining;
+    }
+    
+    // Keyboard shortcuts for better UX
+    document.addEventListener('keydown', (e) => {
+      // Don't trigger if typing in input
+      if (e.target.tagName === 'INPUT') return;
+      
+      switch(e.key.toLowerCase()) {
+        case 'a':
+          if (!btnEl.A.disabled) placeBet('A');
+          break;
+        case 'b':
+          if (!btnEl.B.disabled) placeBet('B');
+          break;
+        case 'c':
+          if (!btnEl.C.disabled) placeBet('C');
+          break;
+      }
+    });
+    
+    // Add haptic feedback for mobile (if supported)
+    if ('vibrate' in navigator) {
+      function vibrate(duration = 50) {
+        navigator.vibrate(duration);
+      }
+      
+      // Add vibration feedback to bet buttons
+      ['A', 'B', 'C'].forEach(seat => {
+        btnEl[seat].addEventListener('click', () => vibrate(30));
+      });
+    }
+    
+    // Prevent zoom on double tap for mobile
+    let lastTouchEnd = 0;
+    document.addEventListener('touchend', (e) => {
+      const now = Date.now();
+      if (now - lastTouchEnd <= 300) {
+        e.preventDefault();
+      }
+      lastTouchEnd = now;
+    }, false);
+    
+    // Add loading state to balance
+    function updateBalanceDisplay(value) {
+      if (value === null) {
+        balanceEl.innerHTML = '<span style="opacity: 0.5;">Loading...</span>';
+      } else {
+        balanceEl.textContent = value.toLocaleString();
+      }
+    }
+    
+    // Auto-connect
+    log('🚀 Connecting to server...');
+    updateBalanceDisplay(null);
+  </script>
+</body>
+</html>
+

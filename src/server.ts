@@ -75,6 +75,14 @@ app.register(cookie, {
   secret: process.env.SESSION_SECRET || 'your-secret-key-here'
 });
 
+// Register static files
+import staticFiles from '@fastify/static';
+import path from 'path';
+app.register(staticFiles, {
+  root: path.join(__dirname, '../public'),
+  prefix: '/',
+});
+
 // Set 404 handler
 app.setNotFoundHandler(async (request, reply) => {
   return errorResponse(reply, ErrorCode.NOT_FOUND, 'Route not found', 404);
@@ -127,6 +135,14 @@ async function initializeSocketIO(serverInstance: HTTPServer) {
 
   app.log.info('✅ Socket.IO initialized with Redis adapter');
 }
+
+/**
+ * Root endpoint - serve index.html
+ * GET /
+ */
+app.get('/', async (request, reply) => {
+  return reply.sendFile('index.html');
+});
 
 /**
  * Health check endpoint
